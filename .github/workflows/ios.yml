@@ -481,6 +481,8 @@ jobs:
     if: needs.gate.outputs.run == 'true' && github.event_name != 'pull_request'
     runs-on: macos-26
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -516,8 +518,7 @@ jobs:
             | tee build/archive.log | grep -E "error:|BUILD|ARCHIVE" || true
           test -d build/App.xcarchive/Products/Applications/App.app
           cd build/App.xcarchive/Products/Applications
-          # The web assets are put back on the release machine; leave the repo's out of the zip.
-          rm -rf App.app/public/exercise-media
+          # Fork build: keep the repo's bundled 180px exercise media in the IPA.
           mkdir -p ../../../Payload && cp -R App.app ../../../Payload/
           cd ../../.. && echo "$GITHUB_SHA" > ci-commit.txt && zip -qry App-unsigned.ipa Payload ci-commit.txt
           ls -la App-unsigned.ipa
@@ -526,3 +527,13 @@ jobs:
           name: ios-unsigned-ipa
           path: frontend/ios/App/build/App-unsigned.ipa
           retention-days: 14
+      - name: Publish unsigned IPA to a release (fork download)
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="fusion-unsigned-${GITHUB_SHA::7}"
+          gh release create "$tag" frontend/ios/App/build/App-unsigned.ipa \
+            --title "openGym fusion unsigned IPA $tag" \
+            --notes "Unsigned IPA built from $GITHUB_SHA. Sign with your own certificate (HealthKit + App Group, extensions together)." \
+            || gh release upload "$tag" frontend/ios/App/build/App-unsigned.ipa --clobber
