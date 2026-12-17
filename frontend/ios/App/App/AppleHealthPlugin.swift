@@ -49,9 +49,19 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
     /// The estimated active energy of a workout logged on the phone (#724), lib/active-energy.js.
     private var activeEnergy: HKQuantityType? { HKQuantityType.quantityType(forIdentifier: .activeEnergyBurned) }
 
+    /// The diet module's meals: energy and the three macros, one sample each per meal.
+    private var dietaryTypes: [HKQuantityType] {
+        [.dietaryEnergyConsumed, .dietaryProtein, .dietaryCarbohydrates, .dietaryFatTotal]
+            .compactMap { HKQuantityType.quantityType(forIdentifier: $0) }
+    }
+    private var dietaryGranted: Bool {
+        !dietaryTypes.isEmpty && dietaryTypes.allSatisfy { store.authorizationStatus(for: $0) == .sharingAuthorized }
+    }
+
     private var shareTypes: Set<HKSampleType> {
         var types: Set<HKSampleType> = [HKObjectType.workoutType(), bodyMass]
         if let kcal = activeEnergy { types.insert(kcal) }
+        for t in dietaryTypes { types.insert(t) }
         return types
     }
     private var readTypes: Set<HKObjectType> {
@@ -75,7 +85,7 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
             call.resolve(["status": "unsupported", "granted": false])
             return
         }
-        call.resolve(["status": "available", "granted": granted, "calories": caloriesGranted])
+        call.resolve(["status": "available", "granted": granted, "calories": caloriesGranted, "dietary": dietaryGranted])
     }
 
     @objc override public func requestPermissions(_ call: CAPPluginCall) {
@@ -100,13 +110,16 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
             if read.contains("exercise") { types.insert(HKObjectType.workoutType()) }
             var share: Set<HKSampleType> = []
             if let write = call.getArray("write") as? [String], write.contains("calories"), let kcal = activeEnergy { share.insert(kcal); types.insert(kcal) }
+            if let write = call.getArray("write") as? [String], write.contains("dietary") {
+                for t in dietaryTypes { share.insert(t); types.insert(t) }
+            }
             store.requestAuthorization(toShare: share, read: types) { _, _ in
-                call.resolve(["granted": self.granted, "calories": self.caloriesGranted])
+                call.resolve(["granted": self.granted, "calories": self.caloriesGranted, "dietary": self.dietaryGranted])
             }
             return
         }
         store.requestAuthorization(toShare: shareTypes, read: readTypes) { _, _ in
-            call.resolve(["granted": self.granted, "calories": self.caloriesGranted])
+            call.resolve(["granted": self.granted, "calories": self.caloriesGranted, "dietary": self.dietaryGranted])
         }
     }
 
@@ -148,9 +161,12 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func write(_ call: CAPPluginCall) {
         let sessions = (call.getArray("sessions") as? [[String: Any]]) ?? []
         let weights = (call.getArray("weights") as? [[String: Any]]) ?? []
+        let meals = (call.getArray("meals") as? [[String: Any]]) ?? []
         Task {
             do {
-                guard self.granted else { throw HKError(.errorAuthorizationDenied) }
+                // Workouts need their grant; meals and weigh-ins follow their own, so a
+                // diet-only user is not blocked by a refused workout permission.
+                if !sessions.isEmpty { guard self.granted else { throw HKError(.errorAuthorizationDenied) } }
                 var skipped: [String] = [], failed: [String] = []
                 for s in sessions {
                     let id = (s["id"] as? String) ?? ""
@@ -180,7 +196,18 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
                         }
                     }
                 }
-                call.resolve(["skipped": skipped.filter { !$0.isEmpty }, "failed": failed.filter { !$0.isEmpty }, "weightsDenied": weightsDenied])
+                var mealsDenied = false
+                if !meals.isEmpty {
+                    if self.dietaryGranted {
+                        for m in meals {
+                            let id = (m["id"] as? String) ?? ""
+                            let samples = self.mealSamples(m)
+                            if samples.isEmpty { skipped.append(id); continue }
+                            do { try await self.store.save(samples) } catch { failed.append(id) }
+                        }
+                    } else { mealsDenied = true }
+                }
+                call.resolve(["skipped": skipped.filter { !$0.isEmpty }, "failed": failed.filter { !$0.isEmpty }, "weightsDenied": weightsDenied, "mealsDenied": mealsDenied])
             } catch {
                 self.fail(call, error)
             }
@@ -190,6 +217,7 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func remove(_ call: CAPPluginCall) {
         let sessions = (call.getArray("sessions") as? [String]) ?? []
         let weights = (call.getArray("weights") as? [String]) ?? []
+        let meals = (call.getArray("meals") as? [String]) ?? []
         Task {
             do {
                 var left: [String] = []
@@ -202,6 +230,11 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
                 // write of this workout (Health turned on again) is skipped as already saved (PhoneWorkoutLedger).
                 for id in sessions where !left.contains(id) { PhoneWorkoutLedger.mark(id, nil) }
                 if !weights.isEmpty { left += try await self.delete(self.bodyMass, ids: weights) }
+                if !meals.isEmpty, self.dietaryGranted {
+                    for t in self.dietaryTypes {
+                        _ = try? await self.delete(t, ids: meals.flatMap { [$0 + "-kcal", $0 + "-p", $0 + "-c", $0 + "-f"] })
+                    }
+                }
                 call.resolve(["left": left])
             } catch {
                 self.fail(call, error)
@@ -529,6 +562,27 @@ public class AppleHealthPlugin: CAPPlugin, CAPBridgedPlugin {
         if cap && !(d <= HealthWriteCore.energySpanMs / 1000) { return false }
         return HealthWriteCore.spanFits(d, min: type.isMinimumDurationRestricted ? type.minimumAllowedDuration : nil,
                                         max: type.isMaximumDurationRestricted ? type.maximumAllowedDuration : nil)
+    }
+
+    /// One meal as up to four samples (energy, protein, carbs, fat), each with its own sync
+    /// identifier off the meal's, so re-writing replaces and removing finds all four.
+    private func mealSamples(_ m: [String: Any]) -> [HKQuantitySample] {
+        guard let id = m["id"] as? String, !id.isEmpty,
+              let time = (m["time"] as? NSNumber)?.doubleValue, time > 0 else { return [] }
+        let at = Date(timeIntervalSince1970: time / 1000)
+        let rows: [(HKQuantityTypeIdentifier, String, HKUnit, String)] = [
+            (.dietaryEnergyConsumed, "kcal", .kilocalorie(), "-kcal"),
+            (.dietaryProtein, "protein", .gram(), "-p"),
+            (.dietaryCarbohydrates, "carbs", .gram(), "-c"),
+            (.dietaryFatTotal, "fat", .gram(), "-f")
+        ]
+        return rows.compactMap { ident, key, unit, suffix in
+            guard let type = HKQuantityType.quantityType(forIdentifier: ident),
+                  let v = (m[key] as? NSNumber)?.doubleValue, v > 0, v <= 10000,
+                  AppleHealthPlugin.fits(type, from: at, to: at) else { return nil }
+            return HKQuantitySample(type: type, quantity: HKQuantity(unit: unit, doubleValue: v),
+                                    start: at, end: at, metadata: syncMetadata(id + suffix))
+        }
     }
 
     private func weightSample(_ w: [String: Any]) -> HKQuantitySample? {

@@ -37,6 +37,7 @@ import { AiConsentSection } from '../components/CoachConsentSheet.jsx'
 import { ActionCards, Sources } from '../components/CoachActions.jsx'
 import { CoachSeesSection } from '../components/CoachSees.jsx'
 import { useCoachGate } from '../lib/use-coach-gate.js'
+import { estimateMeal, photoToDataUrl } from '../lib/diet-ai.js'
 import { confirmSheet } from '../sheets.jsx'
 import { EXIDX } from '../lib/exercises.ts'
 // Names are title-cased by the CSS, as in the exercise list: a pack with its own casing
@@ -182,6 +183,27 @@ export default function CoachChat() {
     setBusy(false)
   }
 
+  // A meal photo: estimated on the phone with the Coach's own provider, then offered as the
+  // same meal card a chat answer carries. Nothing logs until the card is confirmed.
+  const photoRef = useRef(null)
+  const sendPhoto = async e => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file || busy) return
+    setBusy(true)
+    try {
+      const meal = await estimateMeal({ text: text.trim(), imageDataUrl: await photoToDataUrl(file) })
+      update(s => {
+        appendChat(s, { role: 'user', kind: 'text', text: text.trim() || t('Photo of my meal') })
+        appendChat(s, { role: 'coach', kind: 'text',
+          text: t('That looks like {0}: about {1} kcal, protein {2} g. Log it?', meal.name, meal.kcal, meal.protein),
+          actions: [{ type: 'meal', meal }] })
+      })
+      setText('')
+    } catch (err) { toast(err.message || String(err)) }
+    setBusy(false)
+  }
+
   const ask = async (fn, line) => {
     setBusy(true)
     try {
@@ -251,9 +273,13 @@ export default function CoachChat() {
   return <div className="narrow chat">
     <div className="chat-hdr">
       <button className="iconbtn" data-back="/plan" onClick={() => nav('/plan')} aria-label={t('Back')}><Icon name="chevronLeft" /></button>
-      <div className="chat-av"><Icon name="sparkles" /></div>
+      <div className="chat-av">{coach.identity?.avatar
+        ? (String(coach.identity.avatar).startsWith('data:')
+          ? <img src={coach.identity.avatar} alt="" style={{ width: '100%', height: '100%', objectFit: 'cover', borderRadius: '50%' }} />
+          : <span aria-hidden="true">{coach.identity.avatar}</span>)
+        : <Icon name="sparkles" />}</div>
       <div className="grow">
-        <h1>{t('Coach')}</h1>
+        <h1>{coach.identity?.name || t('Coach')}</h1>
         <div className={'chat-st' + (job ? ' live' : '')}>{status}</div>
       </div>
       <button className="iconbtn" onClick={menu} aria-label={t('More')}><Icon name="more" /></button>
@@ -286,6 +312,9 @@ export default function CoachChat() {
         {community && <button className="qchip" onClick={showCohort}><Icon name="person" />{t('Compare')}</button>}
       </div>}
       <div className={'composer-in' + (expanded ? ' tall' : '')}>
+        <input ref={photoRef} type="file" accept="image/*" capture="environment" hidden onChange={sendPhoto} />
+        <button className="iconbtn" onClick={() => photoRef.current?.click()} disabled={busy || !!job}
+          aria-label={t('Send a meal photo')}><Icon name="camera" /></button>
         <ChatInput value={text} onChange={setText} onSend={send} placeholder={placeholder} disabled={!!job}
           maxLength={maxMessageLen || 1000} expanded={expanded} setExpanded={setExpanded} />
         <button className="send" onClick={send} disabled={!text.trim() || busy || !!job} aria-label={t('Send')}><Icon name="arrowUp" /></button>

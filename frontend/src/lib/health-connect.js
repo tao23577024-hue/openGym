@@ -201,7 +201,7 @@ function localMorning(iso) {
 export const isImportedWorkout = w => w?.src === 'import' || /^iw[0-9a-z]+$/.test(String(w?.id || ''))
 
 /** Everything the state has to give Health Connect: { sessions, weights }. */
-export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = false, now = Date.now() }) {
+export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = false, dietary = false, now = Date.now() }) {
   const unit = S?.unit === 'lb' ? 'lb' : 'kg'
   // `kcal`: the hub allows active energy, so every session carries its estimate. A change of that
   // permission changes the records, so the next sync writes them all again, with or without.
@@ -213,6 +213,9 @@ export function healthRecords(S, { nameOf, speedUnit, kcal = false, segments = f
     weights: (S?.bodyweight || []).flatMap(b => (Array.isArray(b?.ins)
       ? readingsOf(b).filter(r => !r.src).map(r => weightRecord(b, unit, r, now))
       : b?.src ? [] : [weightRecord(b, unit, null, now)])).filter(Boolean),
+    // Diet meals, only where the hub takes dietary samples (Apple Health; Health Connect
+    // nutrition is not wired, so Android never asks and never writes them).
+    meals: dietary ? (Array.isArray(S?.diet?.meals) ? S.diet.meals : []).map(m => mealRecord(m, now)).filter(Boolean) : [],
   }
 }
 
@@ -251,6 +254,17 @@ export function recordKey(rec) {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)
 }
 
+/** One logged meal as dietary samples (energy + macros), named by the meal's own id. */
+export function mealRecord(m, now = Date.now()) {
+  if (!m?.id || m.deleted) return null
+  const time = Number(m.at)
+  if (!healthTime(time, now)) return null
+  const kcal = Number(m.kcal), protein = Number(m.protein) || 0, carbs = Number(m.carbs) || 0, fat = Number(m.fat) || 0
+  if (!(kcal >= 0 && kcal <= 10000) || protein > 1000 || carbs > 1000 || fat > 1000) return null
+  if (!(kcal > 0 || protein > 0 || carbs > 0 || fat > 0)) return null
+  return { id: 'opengym-meal-' + m.id, time, kcal, protein, carbs, fat }
+}
+
 /**
  * The record ids openGym has on record as deleted: a workout or a weigh-in day removed on this
  * device or on another one whose removal synced in (S.deleted, lib/sync-merge.js stampDeletions;
@@ -272,6 +286,7 @@ export function goneIds(S) {
     if (!b?.d || !b.gone || typeof b.gone !== 'object') continue
     for (const [rid, at] of Object.entries(b.gone)) if (Number(at) > 0) out.add(weightRecordId(b.d, rid))
   }
+  for (const m of Array.isArray(S?.diet?.meals) ? S.diet.meals : []) if (m?.id && m.deleted) out.add('opengym-meal-' + m.id)
   const reset = S?.resetIds && typeof S.resetIds === 'object' ? S.resetIds : {}
   for (const k of Array.isArray(reset.workouts) ? reset.workouts : []) out.add('opengym-w-' + k)
   // A weigh-in is named by its day and time there ("2026-09-17|1758…"); Health knows it by day.
@@ -288,9 +303,9 @@ export function goneIds(S) {
  * remove: { sessions: [id], weights: [id] }, written } — `written` being what the phone has
  * written once the sync went through.
  */
-export function planSync({ sessions, weights }, written = {}, gone = null) {
+export function planSync({ sessions, weights, meals = [] }, written = {}, gone = null) {
   const next = {}
-  const out = { sessions: [], weights: [], remove: { sessions: [], weights: [] } }
+  const out = { sessions: [], weights: [], meals: [], remove: { sessions: [], weights: [], meals: [] } }
   const take = (list, k, into) => {
     for (const rec of list) {
       if (next[rec.id]) continue   // two workouts with one id: the first is the one written
@@ -301,11 +316,13 @@ export function planSync({ sessions, weights }, written = {}, gone = null) {
   }
   take(sessions, 'session', out.sessions)
   take(weights, 'weight', out.weights)
+  take(meals, 'meal', out.meals)
   for (const [id, was] of Object.entries(written || {})) {
     if (next[id]) continue
     if (gone && !isGone(gone, id)) { next[id] = was; continue }
     if (was?.k === 'session') out.remove.sessions.push(id)
     else if (was?.k === 'weight') out.remove.weights.push(id)
+    else if (was?.k === 'meal') out.remove.meals.push(id)
   }
   out.written = next
   return out
@@ -317,10 +334,11 @@ const isGone = (gone, id) => gone.has(id) || (/^opengym-bw-\d{4}-\d{2}-\d{2}-/.t
 
 /** Every record this phone wrote, by type — what "remove what openGym wrote" takes away. */
 export function writtenIds(written = {}) {
-  const out = { sessions: [], weights: [] }
+  const out = { sessions: [], weights: [], meals: [] }
   for (const [id, was] of Object.entries(written || {})) {
     if (was?.k === 'session') out.sessions.push(id)
     else if (was?.k === 'weight') out.weights.push(id)
+    else if (was?.k === 'meal') out.meals.push(id)
   }
   return out
 }

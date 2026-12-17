@@ -111,6 +111,9 @@ export const DEF = {
   // Body measurements (#82, #699): one check-in per day; canonical cm, kg or % according to
   // the field's unit (lib/measurements.js); merged like weigh-ins (lib/sync-merge.js).
   measurements: [], measurementEnabled: null, customMeasurements: [],
+  // Diet module (lib/diet.js): profile, targets, meals (tombstones kept), own foods, tier.
+  // One stamped setting in sync (edited.diet), so it backs up/exports/merges with the profile.
+  diet: null,
   // Lengths in 'cm' or 'in' (#932), whatever the weight unit; null goes with it (lb → in).
   measureUnit: null,
   queue: null,   // a planner's floating week (lib/queue.js) — via the API, or by this rotation feature (below)

@@ -66,6 +66,28 @@ export const HTTP_PROVIDERS = Object.freeze({
     signIn: 'pkce',
     web: true
   }),
+  // DeepSeek's own API: the Chat Completions shape, text models. `vision: false` is what the
+  // meal-photo estimate reads before it sends a picture anywhere.
+  deepseek: Object.freeze({
+    label: 'DeepSeek API', runtime: 'HTTPS', http: true,
+    apiKeyEnv: 'DEEPSEEK_API_KEY', oauthEnv: null,
+    defaultBase: 'https://api.deepseek.com',
+    defaultModel: 'deepseek-chat',
+    keyPlaceholder: 'sk-…',
+    keyUrl: 'https://platform.deepseek.com/api_keys',
+    vision: false
+  }),
+  // Zhipu GLM: the Chat Completions shape on the v4 base, and the free vision model is the
+  // default on purpose — it is the one that can look at a meal photo for nothing.
+  zhipu: Object.freeze({
+    label: 'Zhipu GLM (free vision)', runtime: 'HTTPS', http: true,
+    apiKeyEnv: 'ZHIPU_API_KEY', oauthEnv: null,
+    defaultBase: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-4.6v-flash',
+    keyPlaceholder: '…',
+    keyUrl: 'https://open.bigmodel.cn/usercenter/apikeys',
+    vision: true
+  }),
   // Ollama, LM Studio, vLLM, OpenRouter, a corporate gateway: anything that serves the
   // Chat Completions shape. The base URL is the whole configuration; a key is optional
   // because a model on your own LAN usually has none.

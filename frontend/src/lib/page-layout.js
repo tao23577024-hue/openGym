@@ -34,6 +34,7 @@ export const PAGES = {
     // every card it moves, which would drop the id and bring a hidden card back. A top-level field
     // it does not know rides along untouched (Object.assign over DEF) and syncs by its own stamp.
     { id: 'measurements', label: 'Body measurements', legacy: 'showMeasureCard', needs: 'body' },
+    { id: 'diet', label: 'Diet', needs: 'diet' },
     { id: 'streak', label: 'Streak' },
   ],
   stats: [
@@ -62,6 +63,7 @@ export const groupOf = (c, S) => (typeof c?.group === 'function' ? c.group(S) : 
 // The rows of Stats' More list, each one yours to keep or drop (owner 2026-11-24). Stored as the
 // ids switched off, S.statsLinksOff, so a row new in a later version shows up on its own.
 export const STATS_LINKS = [
+  { id: 'diet', label: 'Diet', needs: 'diet' },
   { id: 'measurements', label: 'Body measurements', needs: 'body' },
   { id: 'photos', label: 'Progress photos', needs: 'body' },
   { id: 'balance', label: 'Structural balance' },

@@ -632,6 +632,43 @@ export const TASKS = ['create', 'review', 'debrief', 'ask', 'adapt'];
 export const ADAPT_REASONS = ['pain', 'busy', 'short', 'great', 'tired', 'other'];
 export const ADAPT_RECENT = 3;
 
+
+/* The diet picture (S.diet): targets, the profile behind them, today's meals by id (so a
+ * meal-edit action can name one) and the last seven days of totals. Allowlisted field by
+ * field like everything else here; a meal's note stays home. */
+function dietOf(S, now) {
+  const d = S && S.diet && typeof S.diet === 'object' ? S.diet : null;
+  if (!d) return null;
+  const meals = (Array.isArray(d.meals) ? d.meals : []).filter(m => m && !m.deleted && typeof m.d === 'string');
+  const today = iso(new Date(now));
+  const totals = day => meals.filter(m => m.d === day).reduce((t, m) => ({
+    kcal: t.kcal + (num(m.kcal) || 0), protein: Math.round((t.protein + (num(m.protein) || 0)) * 10) / 10, n: t.n + 1
+  }), { kcal: 0, protein: 0, n: 0 });
+  const week = [];
+  for (let i = 6; i >= 0; i--) {
+    const at = new Date(now); at.setDate(at.getDate() - i);
+    const day = iso(at);
+    week.push({ d: day, ...totals(day) });
+  }
+  const pf = d.profile && typeof d.profile === 'object' ? d.profile : {};
+  const tg = d.targets && typeof d.targets === 'object' ? d.targets : {};
+  return {
+    profile: {
+      heightCm: num(pf.heightCm), age: num(pf.age),
+      sex: pf.sex === 'female' ? 'female' : pf.sex === 'male' ? 'male' : null,
+      activity: num(pf.activity), goal: ['lose', 'maintain', 'gain'].includes(pf.goal) ? pf.goal : null
+    },
+    targets: { kcal: num(tg.kcal), protein: num(tg.protein), carbs: num(tg.carbs), fat: num(tg.fat) },
+    tier: ['busy', 'regular', 'accelerated'].includes(d.tier) ? d.tier : null,
+    today: { d: today, ...totals(today) },
+    meals: meals.filter(m => m.d === today).slice(-20).map(m => ({
+      id: ident(m.id), name: text(m.name, 80), kcal: num(m.kcal),
+      protein: num(m.protein), carbs: num(m.carbs), fat: num(m.fat)
+    })),
+    week
+  };
+}
+
 export function build(S, opts = {}) {
   if (typeof opts.handle !== 'string' || !opts.handle) throw new Error('payload.build: opts.handle is required');
   const coach = S.coach || {};
@@ -658,6 +695,9 @@ export function build(S, opts = {}) {
       ...(opts.web === true && opts.kind === 'ask' ? { web: true } : {})
     },
     coachProfile: profile && typeof profile === 'object' ? cleanProfile(profile) : null,
+    // The name and persona the person gave their Coach (S.coach.identity); the avatar stays home.
+    ...(coach.identity && (coach.identity.name || coach.identity.persona)
+      ? { coachIdentity: { name: text(coach.identity.name, 40), persona: text(coach.identity.persona, 600) } } : {}),
     plan: cleanPlan(S, now)
   };
   // The newer picture (core/context.js): weekly sets and recovery per muscle, the active gym's
@@ -679,6 +719,7 @@ export function build(S, opts = {}) {
     if (share.records) { const r = recordsOf(S, now); if (r.length) p.records = r; }
     if (share.measurements) { const m = measurementsOf(S, now); if (m.length) p.measurements = m; }
     if (share.health) { const h = healthOf(S, now, opts.vitals); if (h) p.health = h; }
+    if (share.diet) { const diet = dietOf(S, now); if (diet) p.diet = diet; }
     const rot = rotationOf(S);
     if (rot) p.rotation = rot;
   }

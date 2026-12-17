@@ -155,10 +155,15 @@ export const ASK_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          type: { type: 'string', enum: ['routine', 'schedule', 'swap', 'target', 'workout', 'start', 'note', 'exercise', 'show', 'import'] },
+          type: { type: 'string', enum: ['routine', 'schedule', 'swap', 'target', 'workout', 'start', 'note', 'exercise', 'show', 'import', 'meal', 'meal-edit', 'meal-delete', 'weight', 'targets', 'profile', 'day', 'log-weights', 'tier', 'advice'] },
           name: STR, routineId: STR, exId: STR, to: STR, libraryId: STR, text: STR, why: STR, bp: STR, mode: STR,
+          mealId: STR, d: STR, what: STR, tier: STR, sex: STR, goal: STR,
           day: { type: 'integer' }, sets: { type: 'integer' }, reps: { type: 'integer' }, sec: { type: 'integer' },
-          items: { type: 'array', maxItems: 14, items: ITEM }
+          kcal: { type: 'number' }, protein: { type: 'number' }, carbs: { type: 'number' }, fat: { type: 'number' },
+          grams: { type: 'number' }, w: { type: 'number' }, heightCm: { type: 'number' }, age: { type: 'integer' },
+          activity: { type: 'number' }, targetW: { type: 'number' },
+          items: { type: 'array', maxItems: 14, items: ITEM },
+          rows: { type: 'array', maxItems: 14, items: { type: 'object', properties: { exId: STR, weight: { type: 'number' }, sets: { type: 'integer' }, reps: { type: 'integer' } }, required: ['exId', 'weight'] } }
         },
         required: ['type']
       }

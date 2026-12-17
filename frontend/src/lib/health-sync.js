@@ -33,7 +33,7 @@ import { BODY_READS, VITAL_READS, ALL_CAPS, capsOf, canRead, readsFor, vitalsRea
 export const HEALTH_FILE = 'opengym-health.json'
 // How many ids of records the store refused are remembered (syncOnce, `refused`).
 export const REFUSED_MAX = 50
-const OFF = { on: false, kcalAsked: false, written: {}, at: 0, error: null, readHr: false, readWeight: false, wHistory: false, wCursor: 0, seen: {}, hrTried: {}, readError: null, readBody: false, body: {}, bCursor: 0, readVitals: false, vitals: {}, readSport: false, sCursor: 0 }
+const OFF = { on: false, kcalAsked: false, dietaryAsked: false, written: {}, at: 0, error: null, readHr: false, readWeight: false, wHistory: false, wCursor: 0, seen: {}, hrTried: {}, readError: null, readBody: false, body: {}, bCursor: 0, readVitals: false, vitals: {}, readSport: false, sCursor: 0 }
 
 // Wrapped in an object, as in rest-alert.js: a Capacitor plugin proxy answers `then`, so a
 // promise resolved with the bare proxy never settles.
@@ -159,14 +159,30 @@ async function kcalAllowed(p, h) {
   return { kcal: res?.calories === true, h: out }
 }
 
+// Whether Apple Health lets openGym write meals (dietary energy/macros). iPhone only, asked
+// once while on screen like the calories permission; refused, meals simply stay in openGym.
+async function dietaryAllowed(p, h) {
+  if (p.platform !== 'ios') return { dietary: false, h }
+  const st = await p.HC.status().catch(() => null)
+  if (st?.dietary === true) return { dietary: true, h }
+  const onScreen = typeof document === 'undefined' || document.visibilityState !== 'hidden'
+  if (st?.dietary !== false || h.dietaryAsked || !onScreen) return { dietary: false, h }
+  const res = await p.HC.requestPermissions({ read: [], write: ['dietary'] }).catch(() => null)
+  const out = { ...h, dietaryAsked: true }
+  await saveHealth(out)
+  return { dietary: res?.dietary === true, h: out }
+}
+
 async function syncOnce(S, h) {
   const p = await plugin()
   if (!p) return h
   const allowed = await kcalAllowed(p, h)
   h = allowed.h
+  const diet = await dietaryAllowed(p, h)
+  h = diet.h
   // Segments (the sets, #816) only for Health Connect. Adding them rewrites each workout once.
-  const plan = planSync(healthRecords(S, { nameOf, speedUnit: speedUnitOf(S), kcal: allowed.kcal, segments: p.platform === 'android' }), h.written, goneIds(S))
-  const nothing = !plan.sessions.length && !plan.weights.length && !plan.remove.sessions.length && !plan.remove.weights.length
+  const plan = planSync(healthRecords(S, { nameOf, speedUnit: speedUnitOf(S), kcal: allowed.kcal, segments: p.platform === 'android', dietary: diet.dietary }), h.written, goneIds(S))
+  const nothing = !plan.sessions.length && !plan.weights.length && !plan.meals.length && !plan.remove.sessions.length && !plan.remove.weights.length && !plan.remove.meals.length
   if (nothing) {
     if (!h.error) return h
     // Nothing to write, but the last attempt failed: clear it once Health Connect says yes again.
@@ -180,8 +196,8 @@ async function syncOnce(S, h) {
   let out = { ...h }
   try {
     let written = plan.written
-    if (plan.sessions.length || plan.weights.length) {
-      const res = await p.HC.write({ sessions: plan.sessions, weights: plan.weights })
+    if (plan.sessions.length || plan.weights.length || plan.meals.length) {
+      const res = await p.HC.write({ sessions: plan.sessions, weights: plan.weights, meals: plan.meals })
       // Each record is written on its own (v1.4.5): one the store refused (`failed`) or the native
       // side found invalid (`skipped`) never fails the rest, and is kept as written like them, so
       // it is not tried again at every sync and every launch; it is once it changes in the log
@@ -191,9 +207,9 @@ async function syncOnce(S, h) {
       if (refused.length) out.refused = [...new Set([...(Array.isArray(h.refused) ? h.refused : []), ...refused])].slice(-REFUSED_MAX)
       // iPhone allows workouts without bodyMass: leave unwritten weights out of written so turning
       // Body Weight on later still syncs them.
-      if (res?.weightsDenied) {
+      if (res?.weightsDenied || res?.mealsDenied) {
         written = { ...written }
-        for (const w of plan.weights) {
+        for (const w of [...(res?.weightsDenied ? plan.weights : []), ...(res?.mealsDenied ? plan.meals : [])]) {
           if (h.written[w.id]) written[w.id] = h.written[w.id]
           else delete written[w.id]
         }
@@ -202,7 +218,7 @@ async function syncOnce(S, h) {
       const kept = Object.fromEntries(Object.entries(h.written).filter(([id]) => !plan.written[id]))
       out.written = { ...kept, ...written }
     }
-    if (plan.remove.sessions.length || plan.remove.weights.length) {
+    if (plan.remove.sessions.length || plan.remove.weights.length || plan.remove.meals.length) {
       // Apple Health answers what it could not take out (`left`: one the watch saved that the
       // phone may not delete): kept as written, so the next sync tries again.
       const res = await p.HC.remove(plan.remove)
@@ -232,7 +248,7 @@ export async function enableHealth(S) {
   if (!granted) return { ok: false, reason: 'denied' }
   const h = await loadHealth()
   // The default ask includes active energy (optional: refusing it keeps the rest on).
-  await saveHealth({ ...h, on: true, error: null, kcalAsked: true })
+  await saveHealth({ ...h, on: true, error: null, kcalAsked: true, dietaryAsked: true })
   await mirrorOn(true)
   const after = await syncHealth(S)
   return { ok: !after?.error, reason: after?.error || null, health: after }
@@ -248,7 +264,7 @@ export async function disableHealth({ removeWritten = false } = {}) {
   const h = await loadHealth()
   if (removeWritten) {
     const ids = writtenIds(h.written)
-    if (ids.sessions.length || ids.weights.length) {
+    if (ids.sessions.length || ids.weights.length || ids.meals?.length) {
       const p = await plugin()
       if (!p) throw new Error('unavailable')
       await p.HC.remove(ids)

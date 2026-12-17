@@ -21,7 +21,10 @@
 import { libraryHas, LIB_BY_ID, equipmentAllows, isDumbbellLift, machineAllows } from './library.js';
 import { validatePlan, validateReview } from './validate.js';
 
-export const ACTION_TYPES = ['routine', 'schedule', 'swap', 'target', 'workout', 'start', 'note', 'exercise', 'show', 'import'];
+export const ACTION_TYPES = ['routine', 'schedule', 'swap', 'target', 'workout', 'start', 'note', 'exercise', 'show', 'import',
+  // The diet and log actions: the Coach may also write meals, weigh-ins, targets and the
+  // training log, each as a card the person confirms (frontend CoachActions applies them).
+  'meal', 'meal-edit', 'meal-delete', 'weight', 'targets', 'profile', 'day', 'log-weights', 'tier', 'advice'];
 export const MAX_ACTIONS = 8;
 export const MAX_ROUTINE_ACTIONS = 4;
 export const MAX_ITEMS = 14;
@@ -32,6 +35,19 @@ const isStr = v => typeof v === 'string' && v.trim().length > 0;
 const isInt = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
 const isNum = v => typeof v === 'number' && Number.isFinite(v);
 const cut = (v, n) => String(v == null ? '' : v).trim().slice(0, n);
+const isDay = v => typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v);
+/** One meal as a card carries it, bounded like the diet store bounds it. */
+function mealOf(a, where, errors) {
+  if (!isStr(a.name)) { errors.push(`${where}.name is required for a meal`); return null; }
+  if (!isNum(a.kcal) || a.kcal < 0 || a.kcal > 10000) { errors.push(`${where}.kcal must be the meal's energy in kcal`); return null; }
+  const g = v => (isNum(v) && v >= 0 && v <= 1000 ? Math.round(v * 10) / 10 : 0);
+  return {
+    name: cut(a.name, 80), kcal: Math.round(a.kcal),
+    protein: g(a.protein), carbs: g(a.carbs), fat: g(a.fat),
+    ...(isNum(a.grams) && a.grams > 0 && a.grams <= 5000 ? { grams: Math.round(a.grams) } : {}),
+    ...(isDay(a.d) ? { d: a.d } : {})
+  };
+}
 // "0024" sent back as 24 or "24", as validate.js asLibraryId reads it.
 const libId = v => {
   if (typeof v === 'number' && Number.isInteger(v) && v >= 0) v = String(v);
@@ -138,6 +154,7 @@ export function sortActions(data, payload, answer, ctx = {}) {
 
   /* ---- the cards ---- */
   const libraryIds = new Set((payload.routineLibrary || []).map(e => e.id));
+  const mealIds = new Set(((payload.diet && payload.diet.meals) || []).map(m => m.id));
   const out = [];
   acts.forEach(a => {
     const where = `actions[${a._i}]`;
@@ -170,6 +187,72 @@ export function sortActions(data, payload, answer, ctx = {}) {
       case 'import':
         if (!libraryIds.has(a.libraryId)) errors.push(`${where}.libraryId ${JSON.stringify(a.libraryId)} is not one of the routineLibrary entries in the payload`);
         else out.push({ type: 'import', libraryId: a.libraryId, title: (payload.routineLibrary.find(e => e.id === a.libraryId) || {}).title || '' });
+        break;
+      case 'meal': {
+        const meal = mealOf(a, where, errors);
+        if (meal) out.push({ type: 'meal', meal });
+        break;
+      }
+      case 'meal-edit': {
+        if (!mealIds.has(a.mealId)) { errors.push(`${where}.mealId ${JSON.stringify(a.mealId)} is not one of today's meals in the payload`); break; }
+        const meal = mealOf(a, where, errors);
+        if (meal) out.push({ type: 'meal-edit', mealId: a.mealId, meal });
+        break;
+      }
+      case 'meal-delete':
+        if (!mealIds.has(a.mealId)) errors.push(`${where}.mealId ${JSON.stringify(a.mealId)} is not one of today's meals in the payload`);
+        else out.push({ type: 'meal-delete', mealId: a.mealId, name: cut(a.name, 80) });
+        break;
+      case 'weight':
+        if (!isNum(a.w) || a.w < 20 || a.w > 500) errors.push(`${where}.w must be a body weight in the profile unit`);
+        else out.push({ type: 'weight', w: Math.round(a.w * 10) / 10, ...(isDay(a.d) ? { d: a.d } : {}) });
+        break;
+      case 'targets': {
+        const tg = {};
+        if (isNum(a.kcal) && a.kcal >= 800 && a.kcal <= 6000) tg.kcal = Math.round(a.kcal);
+        if (isNum(a.protein) && a.protein >= 30 && a.protein <= 400) tg.protein = Math.round(a.protein);
+        if (isNum(a.carbs) && a.carbs >= 0 && a.carbs <= 800) tg.carbs = Math.round(a.carbs);
+        if (isNum(a.fat) && a.fat >= 10 && a.fat <= 300) tg.fat = Math.round(a.fat);
+        if (!Object.keys(tg).length) errors.push(`${where} (targets) needs kcal, protein, carbs or fat in range`);
+        else out.push({ type: 'targets', targets: tg });
+        break;
+      }
+      case 'profile': {
+        const pf = {};
+        if (isNum(a.heightCm) && a.heightCm >= 100 && a.heightCm <= 230) pf.heightCm = Math.round(a.heightCm);
+        if (isInt(a.age, 10, 100)) pf.age = a.age;
+        if (a.sex === 'male' || a.sex === 'female') pf.sex = a.sex;
+        if (isNum(a.activity) && a.activity >= 1.2 && a.activity <= 1.9) pf.activity = Math.round(a.activity * 100) / 100;
+        if (['lose', 'maintain', 'gain'].includes(a.goal)) pf.goal = a.goal;
+        if (isNum(a.targetW) && a.targetW >= 30 && a.targetW <= 300) pf.targetW = Math.round(a.targetW * 10) / 10;
+        if (!Object.keys(pf).length) errors.push(`${where} (profile) needs heightCm, age, sex, activity, goal or targetW`);
+        else out.push({ type: 'profile', profile: pf });
+        break;
+      }
+      case 'day':
+        if (a.what !== 'done' && a.what !== 'skip') errors.push(`${where}.what must be "done" or "skip"`);
+        else out.push({ type: 'day', what: a.what, ...(isDay(a.d) ? { d: a.d } : {}) });
+        break;
+      case 'log-weights': {
+        const rows = Array.isArray(a.rows) ? a.rows.slice(0, 14) : [];
+        const clean = [];
+        for (const r of rows) {
+          const id = libId(r && r.exId);
+          if ((libraryHas(id) || (ctx.customIds || []).includes(id)) && isNum(r.weight) && r.weight > 0 && r.weight <= 1000) {
+            clean.push({ exId: id, weight: Math.round(r.weight * 100) / 100, ...(isInt(r.sets, 1, 10) ? { sets: r.sets } : {}), ...(isInt(r.reps, 1, 100) ? { reps: r.reps } : {}) });
+          }
+        }
+        if (!clean.length) errors.push(`${where}.rows must list exercises from the library with the weight actually lifted`);
+        else out.push({ type: 'log-weights', rows: clean, ...(isDay(a.d) ? { d: a.d } : {}) });
+        break;
+      }
+      case 'tier':
+        if (!['busy', 'regular', 'accelerated'].includes(a.tier)) errors.push(`${where}.tier must be busy, regular or accelerated`);
+        else out.push({ type: 'tier', tier: a.tier });
+        break;
+      case 'advice':
+        if (!isStr(a.text)) errors.push(`${where}.text is required for advice`);
+        else out.push({ type: 'advice', text: cut(a.text, 800) });
         break;
     }
   });

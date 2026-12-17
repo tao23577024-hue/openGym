@@ -164,7 +164,7 @@ describe('healthRecords', () => {
     expect(r.weights.map(s => s.id)).toEqual(['opengym-bw-2026-09-17'])
   })
   it('copes with a state that has neither', () => {
-    expect(healthRecords({}, { nameOf })).toEqual({ sessions: [], weights: [] })
+    expect(healthRecords({}, { nameOf })).toEqual({ sessions: [], weights: [], meals: [] })
   })
 })
 
@@ -176,7 +176,7 @@ describe('planSync', () => {
     const plan = planSync(records(), {})
     expect(plan.sessions).toHaveLength(1)
     expect(plan.weights).toHaveLength(1)
-    expect(plan.remove).toEqual({ sessions: [], weights: [] })
+    expect(plan.remove).toEqual({ sessions: [], weights: [], meals: [] })
     expect(Object.keys(plan.written)).toEqual(['opengym-w-w1', 'opengym-bw-2026-09-17'])
   })
   it('writes nothing again when nothing changed', () => {
@@ -196,13 +196,13 @@ describe('planSync', () => {
   it('removes what was deleted from openGym, and only what this phone wrote', () => {
     const { written } = planSync(records(), {})
     const plan = planSync({ sessions: [], weights: [] }, written)
-    expect(plan.remove).toEqual({ sessions: ['opengym-w-w1'], weights: ['opengym-bw-2026-09-17'] })
+    expect(plan.remove).toEqual({ sessions: ['opengym-w-w1'], weights: ['opengym-bw-2026-09-17'], meals: [] })
     expect(plan.written).toEqual({})
   })
   it('with the deletions on record, removes only those and keeps the merely missing as written', () => {
     const { written } = planSync(records(), {})
     const plan = planSync({ sessions: [], weights: [] }, written, new Set(['opengym-bw-2026-09-17']))
-    expect(plan.remove).toEqual({ sessions: [], weights: ['opengym-bw-2026-09-17'] })
+    expect(plan.remove).toEqual({ sessions: [], weights: ['opengym-bw-2026-09-17'], meals: [] })
     expect(Object.keys(plan.written)).toEqual(['opengym-w-w1'])
   })
   it('goneIds reads removals, add-backs and a reset', () => {
@@ -245,6 +245,26 @@ describe('planSync', () => {
   })
 })
 
+describe('diet meals and the health hub', () => {
+  it('writes meals only when dietary is allowed, and removes tombstones', () => {
+    const atMs = new Date('2026-09-17T12:00:00').getTime()
+    const S = { diet: { meals: [
+      { id: 'm1', d: '2026-09-17', at: atMs, name: 'Rice', kcal: 300, protein: 6, carbs: 65, fat: 1 },
+      { id: 'm2', d: '2026-09-17', at: atMs, name: 'Old', kcal: 100, protein: 1, carbs: 1, fat: 1, deleted: true }
+    ] } }
+    expect(healthRecords(S, { nameOf }).meals).toEqual([])
+    const recs = healthRecords(S, { nameOf, dietary: true, now: atMs + 1000 })
+    expect(recs.meals).toEqual([{ id: 'opengym-meal-m1', time: atMs, kcal: 300, protein: 6, carbs: 65, fat: 1 }])
+    const { written } = planSync(recs, {})
+    const plan = planSync({ sessions: [], weights: [], meals: [] }, written, goneIds(S))
+    expect(plan.remove.meals).toEqual([])
+    const gonePlan = planSync({ sessions: [], weights: [], meals: [] },
+      { 'opengym-meal-m2': { k: 'meal', h: 'x' } }, goneIds(S))
+    expect(gonePlan.remove.meals).toEqual(['opengym-meal-m2'])
+    expect(writtenIds({ 'opengym-meal-m1': { k: 'meal', h: 'x' } }).meals).toEqual(['opengym-meal-m1'])
+  })
+})
+
 describe('recordKey', () => {
   it('is the same for the same record and differs for a changed one', () => {
     const rec = { id: 'opengym-bw-2026-09-17', time: at(7), kg: 80 }
@@ -256,7 +276,7 @@ describe('recordKey', () => {
 describe('writtenIds', () => {
   it('lists what this phone wrote, by type', () => {
     expect(writtenIds({ a: { k: 'session', h: '1' }, b: { k: 'weight', h: '2' }, c: { k: 'other' } }))
-      .toEqual({ sessions: ['a'], weights: ['b'] })
+      .toEqual({ sessions: ['a'], weights: ['b'], meals: [] })
   })
 })
 

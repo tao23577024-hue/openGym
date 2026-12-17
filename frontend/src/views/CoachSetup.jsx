@@ -44,6 +44,8 @@ const CARDS = [
   { id: 'anthropic', provider: 'anthropic', icon: 'key', tint: 'var(--orange)', line: () => t('Claude, with an API key') },
   { id: 'openai', provider: 'openai', icon: 'key', tint: 'var(--green)', line: () => t('GPT, with an API key') },
   { id: 'gemini', provider: 'gemini', icon: 'key', tint: 'var(--blue)', line: () => t('Gemini, with a free tier to start') },
+  { id: 'zhipu', provider: 'zhipu', icon: 'camera', tint: 'var(--teal)', line: () => t('GLM free vision model, can look at meal photos') },
+  { id: 'deepseek', provider: 'deepseek', icon: 'sparkles', tint: 'var(--indigo)', line: () => t('DeepSeek, with an API key. Text only, no meal photos') },
   { id: 'local', provider: 'compatible', icon: 'house', tint: 'var(--teal)', title: () => t('On my network'), line: () => t('Ollama or LM Studio at home, nothing leaves your Wi-Fi') }
 ]
 const TIER = { free: () => t('free'), low: () => '$', mid: () => '$$', high: () => '$$$' }
@@ -83,6 +85,25 @@ export default function CoachSetup() {
   // the device file as clamped, effective values; kept in local state so a number can be typed
   // freely and is only clamped and saved when the field is left.
   const [limits, setLimits] = useState(() => coachLimits(coachLocal))
+  const S = useStore(s => s.S)
+  const update = useStore(s => s.update)
+  const [identity, setIdentity] = useState(() => ({ name: '', avatar: '', persona: '', ...(S?.coach?.identity || {}) }))
+  const saveIdentity = () => {
+    update(s => {
+      if (!s.coach) s.coach = { consent: null, profile: null, cadence: 'off', lastReview: null, log: [], snapshots: [], chat: [], timings: [] }
+      s.coach.identity = { name: identity.name.trim().slice(0, 40), avatar: identity.avatar.trim().slice(0, 200000), persona: identity.persona.trim().slice(0, 600) }
+    })
+    toast(t('Coach identity saved'))
+  }
+  const pickAvatar = async e => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const { photoToDataUrl } = await import('../lib/diet-ai.js')
+      setIdentity({ ...identity, avatar: await photoToDataUrl(file) })
+    } catch (err) { toast(err.message || String(err)) }
+  }
 
   useEffect(() => { if (!MOBILE) nav('/settings', { replace: true }) }, [])
   useEffect(() => { getApiKey().then(k => setHasKey(!!k)) }, [])
@@ -382,6 +403,22 @@ export default function CoachSetup() {
     </>}
 
     {coachLocal?.mode && coachLocal.mode !== 'off' && <AiConsentSection />}
+
+    <Section title={t('Your Coach')} footer={t('The name, face and voice your Coach answers with. The persona colours how it talks; it never changes what it may do.')}>
+      <div style={{ padding: '8px 12px', display: 'grid', gap: 8 }}>
+        <TextField value={identity.name} placeholder={t('Coach name, e.g. Ryan')} aria-label={t('Coach name')}
+          onChange={e => setIdentity({ ...identity, name: e.target.value })} />
+        <TextField value={identity.avatar.startsWith('data:') ? '' : identity.avatar} placeholder={t('Avatar emoji, or pick a photo below')} aria-label={t('Coach avatar')}
+          onChange={e => setIdentity({ ...identity, avatar: e.target.value })} />
+        <label className="btn plain" style={{ justifyContent: 'center' }}>
+          <Icon name="camera" /><span>{t('Pick an avatar photo')}</span>
+          <input type="file" accept="image/*" hidden onChange={pickAvatar} />
+        </label>
+        <TextField value={identity.persona} placeholder={t('Persona, e.g. direct and funny, no fluff')} aria-label={t('Coach persona')}
+          onChange={e => setIdentity({ ...identity, persona: e.target.value })} />
+        <Button icon="check" onClick={saveIdentity}>{t('Save identity')}</Button>
+      </div>
+    </Section>
 
     {coachLocal?.mode && coachLocal.mode !== 'off' && <Section title={t('Controls')}>
       <Row icon="signOut" iconTint="var(--red)" title={t('Turn the Coach off on this phone')} danger onClick={turnOff} />
